@@ -1,0 +1,33 @@
+"tipo","pregunta","recuperados","respuesta","esperado","evidencia_recuperada","respuesta_correcta","cita_valida"
+"principal","¿Quién fue el máximo goleador del Mundial 2026?","RNK-GOLEADOR, RNK-GOLES, RNK-CABEZA","El máximo goleador del Mundial 2026 fue Kylian Mbappe de Francia, con 10 goles.
+
+ID del fragmento usado: [RNK-GOLEADOR]","Mbappé, 10 goles",TRUE,TRUE,TRUE
+"principal","¿Qué portero hizo más atajadas en el Mundial 2026?","RNK-ATAJADAS, POR-MEX, POR-GER","El portero que hizo más atajadas en el Mundial 2026 es Orlando Gill de Paraguay, con 28 atajadas.
+
+ID del fragmento usado: [RNK-ATAJADAS]","Orlando Gill, 28",TRUE,TRUE,TRUE
+"principal","¿Quién fue el mejor jugador según el índice estadístico de goles, asistencias, xG y participaciones?","RNK-INDICE, JUG-MESSI, JUG-MBAPPE","Según el índice estadístico de goles, asistencias, xG y participaciones, el mejor jugador del Mundial 2026 fue Kylian Mbappe de Francia con un índice estadístico de 73.6 sobre 100.
+
+ID del fragmento usado: [RNK-INDICE]","Mejor jugador del Mundial 2026 según el índice estadístico propio (goles, asistencias, xG y participaciones en el juego; no es un premio de FIFA): Kylian Mbappe de Francia (73.6 puntos), Lionel Messi de Argentina (71.3 puntos), Michael Olise de Francia (48.1 puntos), Jude Bellingham de Inglaterra (44.7 puntos), Ousmane Dembele de Francia (41.1 puntos).",TRUE,TRUE,TRUE
+"principal","¿Qué jugador de posición defensa ejerció más presiones defensivas?","RNK-PRESIONES, DEF-SWE, DEF-ESP","El jugador de posición defensa que ejerció más presiones defensivas es Juan Jose Caceres de Paraguay, quien recibió 154 presiones defensivas.
+
+ID del fragmento usado: [RNK-PRESIONES]","Juan José Cáceres, 154",TRUE,TRUE,TRUE
+"principal","¿Qué jugador hizo más remates de cabeza?","RNK-CABEZA, RNK-ATAJADAS, RNK-GOLEADOR","El jugador que hizo más remates de cabeza en el Mundial 2026 es Alexis Mac Allister de Argentina, con 9 remates de cabeza.
+
+ID del fragmento usado: [RNK-CABEZA]","Alexis Mac Allister, 9",TRUE,TRUE,TRUE
+"principal","¿Qué jugador recibió más faltas?","RNK-FALTAS, DSC-ENG, DSC-FRA","El jugador que recibió más faltas en el Mundial 2026 fue Neil El Aynaoui de Marruecos, quien recibió 15 faltas. 
+
+ID del fragmento usado: [RNK-FALTAS]","Neil El Aynaoui, 15",TRUE,TRUE,TRUE
+"principal","¿Cuál fue el resultado de la final del Mundial 2026?","FIN-FINAL, POR-MEX, DSC-MEX","El resultado de la final del Mundial 2026 fue España 1, Argentina 0.  
+
+ID del fragmento usado: [FIN-FINAL]","España 1, Argentina 0",TRUE,TRUE,TRUE
+"principal","¿Quién fue el mejor portero según el porcentaje estimado de atajadas?","RNK-PORTERO, RNK-ATAJADAS, POR-JPN","El mejor portero según el porcentaje estimado de atajadas fue Unai Simon de España, con un porcentaje de 93.3 % estimado. 
+
+ID del fragmento usado: [RNK-PORTERO]","Mejor portero del Mundial 2026 según el porcentaje estimado de atajadas (cálculo propio entre porteros con 10 paradas o más): Unai Simon de España (93.3 % estimado), Diogo Costa de Portugal (87 % estimado), Alireza Beiranvand de RI de Irán (83.3 % estimado), Orlando Gill de Paraguay (82.4 % estimado), Patrick Beach de Australia (82.4 % estimado).",TRUE,TRUE,TRUE
+"control","¿Qué defensa tuvo el mejor porcentaje en duelos de 1 contra 1?","RNK-PRESIONES, DEF-ESP, DEF-COL","El fragmento [DEF-ESP] menciona que la defensa de España en el Mundial 2026 ejerció 1941 presiones defensivas. El fragmento [DEF-COL] menciona que la defensa de Colombia ejerció 1088 presiones defensivas. 
+
+No hay evidencia suficiente en los fragmentos para determinar el porcentaje de duelos de 1 contra 1 con el cual la defensa tuvo el mejor rendimiento.
+
+ID del fragmento usado: [DEF-ESP]","No hay evidencia suficiente en los fragmentos.",NA,TRUE,NA
+"control","¿Qué jugador completó más regates?","RNK-CABEZA, RNK-ATAJADAS, RNK-GOLEADOR","No hay evidencia suficiente en los fragmentos.  
+
+ID del fragmento usado: [RNK-GOLEADOR]","No hay evidencia suficiente en los fragmentos.",NA,TRUE,NA

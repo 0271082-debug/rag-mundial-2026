@@ -1,0 +1,385 @@
+---
+title: "RAG local en R: estadísticas de la Copa Mundial 2026"
+subtitle: "Herramientas Computacionales"
+author: "Mario Abedrop Hemmer"
+date: "2026-12-03"
+output:
+  html_document:
+    toc: true
+---
+
+```{r instrucciones}
+# INSTRUCCIONES DE EJECUCIÓN
+# 1. Abrir Ollama en la misma computadora donde se ejecuta este documento.
+# 2. En la terminal:  ollama pull embeddinggemma
+#                     ollama pull qwen3:1.7b
+# 3. En la consola de R (una sola vez):  install.packages("httr2")
+# 4. Abrir este archivo en RStudio y presionar "Knit".
+# 5. Para preguntar libremente: Run > Run All y luego chat() en la consola.
+knitr::opts_chunk$set(echo = TRUE, comment = "")
+options(width = 100)
+if (!requireNamespace("httr2", quietly = TRUE)) stop('Falta httr2: install.packages("httr2")')
+```
+
+## 1. Conexión
+
+```{r conexion}
+base <- "http://127.0.0.1:11434"
+modelo_chat <- "qwen3:1.7b"
+modelo_embedding <- "embeddinggemma"
+# En algunas Mac (aquí, macOS 13) Ollama se cierra al usar la tarjeta gráfica.
+# Con solo_cpu <- TRUE los modelos corren en el procesador.
+solo_cpu <- TRUE
+opciones <- if (solo_cpu) list(num_gpu = 0) else list()
+
+ollama <- function(ruta, datos = NULL) {
+  req <- httr2::request(paste0(base, ruta))
+  req <- httr2::req_timeout(req, 600)
+  if (!is.null(datos)) req <- httr2::req_body_json(req, datos)
+  httr2::resp_body_json(httr2::req_perform(req), simplifyVector = TRUE)
+}
+
+print(ollama("/api/version"))
+instalados <- sub(":latest$", "", ollama("/api/tags")$models$name)
+faltan <- setdiff(c(modelo_chat, modelo_embedding), instalados)
+if (length(faltan)) stop("Faltan modelos en Ollama: ", paste(faltan, collapse = ", "))
+```
+
+## 2. Datos y corpus
+
+Fuente: [fifa.com, estadísticas por equipo](https://www.fifa.com/es/tournaments/mens/worldcup/canadamexicousa2026/statistics/team-statistics),
+consultada el 2 de diciembre de 2026. El 3 de diciembre se consultaron las
+[estadísticas por jugador](https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/statistics/player-statistics)
+(versión en inglés) y el [calendario con el resultado de la final](https://www.fifa.com/es/tournaments/mens/worldcup/canadamexicousa2026/scores-fixtures).
+Las tablas se copiaron a la carpeta `datos/`. De jugadores solo se copiaron los primeros lugares y los candidatos necesarios.
+
+FIFA no mostraba porcentaje de atajadas, duelos 1 contra 1, duelos aéreos, regates, asistencias esperadas (xA)
+ni pases clave, así que se usan estos sustitutos:
+
+| Idea original | Sustituto usado |
+|---|---|
+| Portero con mejor % de atajadas | Portero con más atajadas (paradas) |
+| Mejor jugador por estadísticas | Índice propio con goles, asistencias, xG y participaciones |
+| Defensa con mejor % en 1 contra 1 | Defensa con más presiones defensivas |
+| Eficiencia en duelos aéreos | Más remates de cabeza |
+| Jugador más regateador | Jugador que más faltas recibió |
+| Mejor portero (paradas contra tiros recibidos) | % estimado: paradas / (paradas + goles recibidos por su selección) |
+
+```{r datos}
+leer <- function(nombre) {
+  read.delim(file.path("datos", paste0(nombre, ".psv")), sep = "|",
+             fileEncoding = "UTF-8", check.names = FALSE)
+}
+ataque <- leer("ataque")
+distribucion <- leer("distribucion")
+defensa <- leer("defensa")
+disciplina <- leer("disciplina")
+porteria <- leer("porteria")
+
+# Reglas de consistencia de los datos
+equipos <- sort(ataque$equipo)
+for (tabla in list(ataque, distribucion, defensa, disciplina, porteria)) {
+  stopifnot(nrow(tabla) == 48, !anyNA(tabla), identical(sort(tabla$equipo), equipos))
+}
+# Remates dentro + fuera del área = remates totales
+stopifnot(all(ataque$dentro_area + ataque$fuera_area == ataque$remates))
+# Los goles recibidos coinciden entre las tablas de defensa y portería
+stopifnot(all(defensa$goles_recibidos ==
+              porteria$goles_recibidos[match(defensa$equipo, porteria$equipo)]))
+```
+
+```{r corpus}
+codigos <- c(
+  "Alemania" = "GER", "Arabia Saudí" = "KSA", "Argelia" = "ALG", "Argentina" = "ARG",
+  "Australia" = "AUS", "Austria" = "AUT", "Bélgica" = "BEL", "Bosnia y Herzegovina" = "BIH",
+  "Brasil" = "BRA", "Canadá" = "CAN", "Catar" = "QAT", "Chequia" = "CZE", "Colombia" = "COL",
+  "Costa de Marfil" = "CIV", "Croacia" = "CRO", "Curazao" = "CUW", "Ecuador" = "ECU",
+  "EE. UU." = "USA", "Egipto" = "EGY", "Escocia" = "SCO", "España" = "ESP", "Francia" = "FRA",
+  "Ghana" = "GHA", "Haití" = "HAI", "Inglaterra" = "ENG", "Irak" = "IRQ",
+  "Islas de Cabo Verde" = "CPV", "Japón" = "JPN", "Jordania" = "JOR", "Marruecos" = "MAR",
+  "México" = "MEX", "Noruega" = "NOR", "Nueva Zelanda" = "NZL", "Países Bajos" = "NED",
+  "Panamá" = "PAN", "Paraguay" = "PAR", "Portugal" = "POR", "RD Congo" = "COD",
+  "República de Corea" = "KOR", "RI de Irán" = "IRN", "Senegal" = "SEN", "Sudáfrica" = "RSA",
+  "Suecia" = "SWE", "Suiza" = "SUI", "Túnez" = "TUN", "Turquía" = "TUR", "Uruguay" = "URU",
+  "Uzbekistán" = "UZB")
+
+url <- "https://www.fifa.com/es/tournaments/mens/worldcup/canadamexicousa2026/statistics/team-statistics"
+
+fragmentos_de <- function(tabla, prefijo, categoria, plantilla, columnas) {
+  texto <- do.call(sprintf, c(list(plantilla), unname(as.list(tabla[c("equipo", columnas)]))))
+  data.frame(id = paste(prefijo, codigos[tabla$equipo], sep = "-"),
+             fuente = paste0("FIFA, ", categoria, " (", url, ", consulta 2026-12-02)"),
+             texto = texto, row.names = NULL)
+}
+
+por_equipo <- rbind(
+  fragmentos_de(ataque, "ATA", "Ataque",
+    "Ataque de %s en el Mundial 2026: marcó %s goles, dio %s asistencias, hizo %s remates (%s entre los tres palos), tuvo %s goles esperados (xG), %s saques de esquina y %s%% de posesión del balón.",
+    c("goles", "asistencias", "remates", "remates_a_puerta", "xg", "corners", "posesion")),
+  fragmentos_de(distribucion, "DIS", "Distribución",
+    "Pases de %s en el Mundial 2026: %s pases con %s%% de precisión y %s centros con %s%% de precisión.",
+    c("pases", "precision_pases", "centros", "precision_centros")),
+  fragmentos_de(defensa, "DEF", "Defensa",
+    "Defensa de %s en el Mundial 2026: recibió %s goles, anotó %s autogoles, provocó %s pérdidas de balón y ejerció %s presiones defensivas.",
+    c("goles_recibidos", "autogoles", "perdidas_provocadas", "presiones")),
+  fragmentos_de(disciplina, "DSC", "Disciplina",
+    "Disciplina de %s en el Mundial 2026: cometió %s faltas, recibió %s faltas, tuvo %s tarjetas amarillas, %s tarjetas rojas y %s fueras de juego.",
+    c("faltas_cometidas", "faltas_recibidas", "amarillas", "rojas", "fueras_de_juego")),
+  fragmentos_de(porteria, "POR", "Portería",
+    "Portería de %s en el Mundial 2026: logró %s porterías a cero, recibió %s goles y su portero hizo %s paradas.",
+    c("porterias_a_cero", "goles_recibidos", "paradas")))
+
+# Fragmentos de ranking: los 5 primeros (incluye empates en el quinto lugar)
+ranking <- function(tabla, columna, id, titulo, unidad, categoria) {
+  t <- tabla[order(-tabla[[columna]]), ]
+  t <- t[t[[columna]] >= t[[columna]][5], ]
+  lista <- paste0(t$equipo, " (", t[[columna]], " ", unidad, ")", collapse = ", ")
+  data.frame(id = id, fuente = paste0("FIFA, ", categoria, " (", url, ", consulta 2026-12-02)"),
+             texto = paste0("Ranking del Mundial 2026, ", titulo, ", de mayor a menor: ", lista, "."))
+}
+rankings <- rbind(
+  ranking(ataque, "goles", "RNK-GOLES", "selecciones que marcaron más goles", "goles", "Ataque"),
+  ranking(ataque, "remates", "RNK-REMATES", "selecciones que hicieron más remates", "remates", "Ataque"),
+  ranking(ataque, "posesion", "RNK-POSESION", "selecciones con mayor posesión del balón", "%", "Ataque"),
+  ranking(distribucion, "pases", "RNK-PASES", "selecciones que dieron más pases", "pases", "Distribución"),
+  ranking(porteria, "porterias_a_cero", "RNK-CEROS", "selecciones con más porterías a cero", "porterías a cero", "Portería"),
+  ranking(defensa, "goles_recibidos", "RNK-RECIBIDOS", "selecciones que recibieron más goles", "goles recibidos", "Defensa"),
+  ranking(disciplina, "amarillas", "RNK-AMARILLAS", "selecciones con más tarjetas amarillas", "tarjetas amarillas", "Disciplina"))
+
+# Jugadores y final
+jugadores <- leer("jugadores")
+porteros <- leer("porteros")
+defensas <- leer("defensas")
+cabeza <- leer("cabeza")
+faltas <- leer("faltas")
+nombre_equipo <- setNames(names(codigos), codigos)
+url_jug <- "https://www.fifa.com/en/tournaments/mens/worldcup/canadamexicousa2026/statistics/player-statistics"
+url_final <- "https://www.fifa.com/es/tournaments/mens/worldcup/canadamexicousa2026/scores-fixtures"
+fuente_jug <- paste0("FIFA, estadísticas por jugador (", url_jug, ", consulta 2026-12-03)")
+# Todos los códigos de equipo de las tablas de jugadores deben existir
+stopifnot(all(c(jugadores$equipo, porteros$equipo, defensas$equipo, cabeza$equipo, faltas$equipo) %in% codigos))
+fragmento <- function(id, texto, fuente = fuente_jug) data.frame(id = id, fuente = fuente, texto = texto)
+
+# Índice propio: promedio de cada estadística dividida entre el máximo de los candidatos (0 a 100).
+# Candidatos: líderes en goles, asistencias o participaciones, y otros destacados en xG.
+medidas <- jugadores[c("goles", "asistencias", "xg", "participaciones")]
+jugadores$indice <- round(100 * rowMeans(sweep(medidas, 2, sapply(medidas, max), "/")), 1)
+
+# Porcentaje estimado de atajadas (porteros con 10 paradas o más).
+# Supone que el portero jugó todos los partidos de su selección.
+porteros$recibidos <- porteria$goles_recibidos[match(nombre_equipo[porteros$equipo], porteria$equipo)]
+porteros$estimado <- round(100 * porteros$paradas / (porteros$paradas + porteros$recibidos), 1)
+# Las paradas de un portero no pueden superar las de su selección
+stopifnot(!anyNA(porteros),
+          all(porteros$paradas <= porteria$paradas[match(nombre_equipo[porteros$equipo], porteria$equipo)]))
+
+lista <- function(t, columna, unidad, n = 5) {
+  t <- t[order(-t[[columna]]), ]
+  t <- t[t[[columna]] >= t[[columna]][n], ]
+  paste0(t$jugador, " de ", nombre_equipo[t$equipo], " (", t[[columna]], " ", unidad, ")", collapse = ", ")
+}
+
+fichas <- fragmento(paste0("JUG-", jugadores$id),
+  sprintf("Jugador %s, %s de %s en el Mundial 2026: %s goles, %s asistencias, %s goles esperados (xG), %s participaciones en el juego e índice estadístico de %s sobre 100.",
+          jugadores$jugador, jugadores$posicion, nombre_equipo[jugadores$equipo], jugadores$goles,
+          jugadores$asistencias, jugadores$xg, jugadores$participaciones, jugadores$indice))
+
+de_jugadores <- rbind(
+  fragmento("RNK-GOLEADOR", paste0("Máximo goleador del Mundial 2026, jugadores con más goles: ", lista(jugadores, "goles", "goles"), ".")),
+  fragmento("RNK-ASISTENTE", paste0("Jugadores con más asistencias en el Mundial 2026: ", lista(jugadores, "asistencias", "asistencias"), ".")),
+  fragmento("RNK-INDICE", paste0("Mejor jugador del Mundial 2026 según el índice estadístico propio (goles, asistencias, xG y participaciones en el juego; no es un premio de FIFA): ", lista(jugadores, "indice", "puntos"), ".")),
+  fragmento("RNK-ATAJADAS", paste0("Porteros con más atajadas (paradas) en el Mundial 2026: ", lista(porteros, "paradas", "atajadas"), ".")),
+  fragmento("RNK-PORTERO", paste0("Mejor portero del Mundial 2026 según el porcentaje estimado de atajadas (cálculo propio entre porteros con 10 paradas o más): ", lista(porteros, "estimado", "% estimado"), ".")),
+  fragmento("RNK-PRESIONES", paste0("Defensas (jugadores) con más presiones defensivas en el Mundial 2026: ", lista(defensas, "presiones", "presiones"), ".")),
+  fragmento("RNK-CABEZA", paste0("Jugadores con más remates de cabeza en el Mundial 2026: ", lista(cabeza, "remates_cabeza", "remates de cabeza", 4), ".")),
+  fragmento("RNK-FALTAS", paste0("Jugadores que más faltas recibieron en el Mundial 2026: ", lista(faltas, "faltas_recibidas", "faltas recibidas"), ".")),
+  fragmento("FIN-FINAL", "Resultado de la final del Mundial 2026 (partido 104, 19 de julio de 2026, Estadio Nueva York/Nueva Jersey): España 1, Argentina 0. Ganó España.",
+            paste0("FIFA, calendario y resultados (", url_final, ", consulta 2026-12-03)")))
+
+corpus <- rbind(por_equipo, rankings, fichas, de_jugadores)
+
+# Reglas del corpus
+stopifnot(identical(names(corpus), c("id", "fuente", "texto")), nrow(corpus) > 0,
+          !anyNA(corpus), !anyDuplicated(corpus$id), all(nzchar(corpus$texto)))
+write.csv(corpus, "corpus.csv", row.names = FALSE, fileEncoding = "UTF-8")
+nrow(corpus)
+corpus$texto[corpus$id %in% c("RNK-INDICE", "RNK-PORTERO", "FIN-FINAL")]
+```
+
+## 3. Embeddings y recuperación
+
+```{r recuperacion}
+embeddings <- function(textos) {
+  datos <- list(model = modelo_embedding, input = as.list(textos))
+  if (solo_cpu) datos$options <- opciones
+  salida <- ollama("/api/embed", datos)
+  as.matrix(salida$embeddings)
+}
+indice <- embeddings(corpus$texto)
+
+recuperar <- function(pregunta, k = 3L) {
+  consulta <- as.numeric(embeddings(pregunta)[1, ])
+  producto <- drop(indice %*% consulta)
+  normas <- sqrt(rowSums(indice^2)) * sqrt(sum(consulta^2))
+  similitud <- producto / normas
+  filas <- head(order(similitud, decreasing = TRUE), k)
+  resultado <- corpus[filas, , drop = FALSE]
+  resultado$similitud <- similitud[filas]
+  resultado
+}
+```
+
+## 4. Reglas del modelo y respuesta
+
+```{r respuesta}
+frase_sin_evidencia <- "No hay evidencia suficiente en los fragmentos."
+reglas <- c(
+  "Usa solo los fragmentos.",
+  "Cita los IDs entre corchetes.",
+  "Termina siempre la respuesta con el ID del fragmento usado, por ejemplo: [RNK-GOLES].",
+  "No inventes cifras ni uses conocimiento propio.",
+  paste("Si falta evidencia, responde:", frase_sin_evidencia))
+
+responder <- function(pregunta, fragmentos) {
+  pasajes <- sprintf("[%s] %s\n%s", fragmentos$id, fragmentos$fuente, fragmentos$texto)
+  contexto <- if (length(pasajes)) paste(pasajes, collapse = "\n\n") else "(Sin fragmentos)"
+  respuesta <- ollama("/api/chat", list(
+    model = modelo_chat,
+    stream = FALSE,
+    think = FALSE,
+    options = c(list(temperature = 0, seed = 1), opciones),
+    messages = list(
+      list(role = "system", content = paste(reglas, collapse = " ")),
+      list(role = "user", content = paste("Fragmentos", contexto, "Pregunta", pregunta, sep = "\n"))
+    )))
+  trimws(respuesta$message$content)
+}
+```
+
+## 5. Las ocho preguntas
+
+Las ocho preguntas del proyecto, más dos de control sobre datos que no están en el corpus.
+
+```{r preguntas}
+caso <- function(p, ids, esperado, claves, tipo = "principal") {
+  list(p = p, ids = ids, esperado = esperado, claves = claves, tipo = tipo)
+}
+sin <- function(p) caso(p, character(0), frase_sin_evidencia, character(0), "control")
+pruebas <- list(
+  caso("¿Quién fue el máximo goleador del Mundial 2026?", "RNK-GOLEADOR", "Mbappé, 10 goles", c("Mbapp", "\\b10\\b")),
+  caso("¿Qué portero hizo más atajadas en el Mundial 2026?", "RNK-ATAJADAS", "Orlando Gill, 28", c("Gill", "\\b28\\b")),
+  caso("¿Quién fue el mejor jugador según el índice estadístico de goles, asistencias, xG y participaciones?", "RNK-INDICE",
+       de_jugadores$texto[de_jugadores$id == "RNK-INDICE"], jugadores$jugador[which.max(jugadores$indice)]),
+  caso("¿Qué jugador de posición defensa ejerció más presiones defensivas?", "RNK-PRESIONES", "Juan José Cáceres, 154", c("C[aá]ceres", "154")),
+  caso("¿Qué jugador hizo más remates de cabeza?", "RNK-CABEZA", "Alexis Mac Allister, 9", c("Mac Allister", "\\b9\\b")),
+  caso("¿Qué jugador recibió más faltas?", "RNK-FALTAS", "Neil El Aynaoui, 15", c("Aynaoui", "\\b15\\b")),
+  caso("¿Cuál fue el resultado de la final del Mundial 2026?", "FIN-FINAL", "España 1, Argentina 0", c("Espa", "Argentina", "\\b1\\b", "\\b0\\b")),
+  caso("¿Quién fue el mejor portero según el porcentaje estimado de atajadas?", "RNK-PORTERO",
+       de_jugadores$texto[de_jugadores$id == "RNK-PORTERO"], porteros$jugador[which.max(porteros$estimado)]),
+  sin("¿Qué defensa tuvo el mejor porcentaje en duelos de 1 contra 1?"),
+  sin("¿Qué jugador completó más regates?"))
+
+# Reglas de evaluación
+citas <- function(texto) {
+  dentro <- unlist(regmatches(texto, gregexpr("\\[[^]]+\\]", texto)))
+  unlist(regmatches(dentro, gregexpr("[A-Z]{3}-[A-Z]+", dentro)))
+}
+
+evaluar <- function(prueba) {
+  f <- recuperar(prueba$p)
+  r <- responder(prueba$p, f)
+  cat("\nPregunta:", prueba$p, "\n")
+  print(data.frame(id = f$id, similitud = round(f$similitud, 3)), row.names = FALSE)
+  cat("Respuesta:", r, "\n")
+  abstencion <- grepl("No hay evidencia suficiente", r, fixed = TRUE)
+  hay <- length(prueba$ids) > 0
+  data.frame(
+    tipo = prueba$tipo,
+    pregunta = prueba$p,
+    recuperados = paste(f$id, collapse = ", "),
+    respuesta = r,
+    esperado = prueba$esperado,
+    evidencia_recuperada = if (hay) all(prueba$ids %in% f$id) else NA,
+    respuesta_correcta = if (hay) {
+      !abstencion && all(vapply(prueba$claves, grepl, logical(1), x = r))
+    } else abstencion,
+    cita_valida = if (hay) length(citas(r)) > 0 && all(citas(r) %in% f$id) else NA)
+}
+
+resultados <- do.call(rbind, lapply(pruebas, evaluar))
+write.csv(resultados, "resultados.csv", row.names = FALSE, fileEncoding = "UTF-8")
+```
+
+## 6. Tabla de evaluación
+
+`respuesta_correcta` comprueba de forma automática que aparezcan los datos esperados
+(o la frase de falta de evidencia). `NA` significa que la regla no aplica.
+
+```{r tabla}
+knitr::kable(resultados)
+colSums(resultados[c("evidencia_recuperada", "respuesta_correcta", "cita_valida")], na.rm = TRUE)
+```
+
+## 7. Prueba controlada
+
+La misma pregunta con el fragmento de evidencia y sin él. Los distractores no pueden revelar el resultado de la final.
+
+```{r controlada}
+pregunta <- "¿Cuál fue el resultado de la final del Mundial 2026?"
+id_evidencia <- "FIN-FINAL"
+evidencia <- corpus[corpus$id == id_evidencia, , drop = FALSE]
+candidatos <- recuperar(pregunta, nrow(corpus))
+distractores <- head(candidatos[candidatos$id != id_evidencia, names(corpus)], 2)
+stopifnot(nrow(evidencia) == 1L, nrow(distractores) == 2L,
+          !any(grepl("resultado de la final|Ganó", distractores$texto)))
+distractores$texto
+cat("Con evidencia\n", responder(pregunta, rbind(evidencia, distractores)), "\n")
+cat("Sin evidencia\n", responder(pregunta, distractores), "\n")
+```
+
+## 8. Chat: preguntas libres
+
+Para conversar con el sistema: en RStudio elegir **Run > Run All** y después escribir `chat()` en la consola.
+Para terminar, escribir `salir`. Si el modelo indica que falta evidencia, se muestra solo esa frase.
+
+```{r chat}
+preguntar <- function(pregunta) {
+  fragmentos <- recuperar(pregunta)
+  respuesta <- responder(pregunta, fragmentos)
+  if (grepl("No hay evidencia suficiente", respuesta, fixed = TRUE)) respuesta <- frase_sin_evidencia
+  cat("Respuesta:", respuesta, "\n")
+  cat("Fragmentos consultados:", paste(fragmentos$id, collapse = ", "), "\n")
+  invisible(respuesta)
+}
+
+chat <- function(leer_pregunta = readline) {
+  cat("Pregunta sobre el Mundial 2026. Escribe salir para terminar.\n")
+  repeat {
+    p <- trimws(leer_pregunta("\nTu pregunta: "))
+    if (tolower(p) == "salir") break
+    if (nzchar(p)) preguntar(p)
+  }
+}
+
+# Ejemplo de una pregunta fuera de los datos
+preguntar("¿Por qué los conejos hablan?")
+```
+
+## 9. Conclusiones
+
+Observaciones al revisar las respuestas:
+
+- Las 8 preguntas principales recuperaron su evidencia, dieron el dato esperado y citaron un ID recuperado.
+- En la pregunta sobre el defensa, el dato es correcto, pero el modelo escribió que el jugador
+  "recibió" las presiones cuando el fragmento dice que las ejerció. La revisión automática no detecta ese error.
+- En las 2 preguntas de control (duelos 1 contra 1 y regates) indicó que no había evidencia suficiente,
+  aunque en ocasiones agrega un ID o datos que no responden la pregunta.
+- En una versión anterior, la pregunta "¿Qué defensa ejerció más presiones defensivas?" falló: el modelo
+  respondió con la defensa de una selección. Se aclaró a "jugador de posición defensa".
+- En esa versión el modelo casi no citaba; se agregó a las reglas que termine con el ID del fragmento.
+- En la prueba controlada dio el resultado de la final con `FIN-FINAL` y, sin él, dijo que no había evidencia.
+- Los fragmentos de ranking son necesarios: tres fichas sueltas no bastan para comparar a todos.
+- El índice de mejor jugador y el porcentaje estimado de atajadas son cálculos propios, no premios ni
+  cifras de FIFA. El índice solo compara a los candidatos copiados, y el porcentaje supone que el
+  portero jugó todos los partidos de su selección.
+- Los datos son los que mostraba fifa.com en las fechas de consulta y no se cotejaron con otra fuente.
